@@ -1,0 +1,28 @@
+{
+  "name": "fba-tracker-sync",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Read-only Amazon SP-API sync for the FBA tracker (multiple Seller Central accounts).",
+  "type": "module",
+  "engines": {
+    "node": "22.x"
+  },
+  "scripts": {
+    "start": "tsx src/run.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test --test-concurrency=1 test/*.test.ts",
+    "sync": "tsx src/run.ts",
+    "sync:fixtures": "tsx src/run.ts --fixtures fixtures",
+    "accounts": "tsx src/accounts.ts",
+    "test:roles": "bash ../tests/run_sync_roles_tests.sh"
+  },
+  "dependencies": {
+    "pg": "^8.23.1",
+    "tsx": "^4.23.16"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "@types/pg": "^8.23.1",
+    "typescript": "^5.9.3"
+  }
+}
