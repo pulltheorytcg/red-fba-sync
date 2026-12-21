@@ -1,0 +1,25 @@
+name: Build image
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+  packages: write
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ghcr.io/pulltheorytcg/red-fba-sync:latest
+            ghcr.io/pulltheorytcg/red-fba-sync:${{ github.sha }}
+          labels: org.opencontainers.image.source=https://github.com/pulltheorytcg/red-fba-sync
