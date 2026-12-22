@@ -36,6 +36,19 @@ export interface LwaTokenResponse {
   refresh_token?: string;
 }
 
+// ---------- Product Pricing API v2022-05-01: POST .../items/competitiveSummary (getCompetitiveSummary) ----------
+export interface CompetitiveSummaryResponse {
+  status?: { statusCode?: number };
+  body?: {
+    asin?: string;
+    featuredBuyingOptions?: Array<{
+      buyingOptionType?: string;      // only "New" today
+      segmentedFeaturedOffers?: Array<{ sellerId?: string; listingPrice?: { amount?: number; currencyCode?: string } }>;
+    }>;
+    errors?: unknown[];
+  };
+}
+
 // ---------- Orders API v2026-01-01: GET /orders/2026-01-01/orders (searchOrders) ----------
 export interface Money { amount: string; currencyCode: string }   // amount is a decimal string
 

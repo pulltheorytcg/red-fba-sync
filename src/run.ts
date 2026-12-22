@@ -12,6 +12,10 @@
 // account into 'error' and does not stop the other jobs: orders, stock
 // and money matter more than the rating.
 //
+// Buy Box: with includeReports, once an hour, after the reports. It keeps its
+// own record (amz_buy_box_checks) and, like the reports, never puts the
+// account into 'error'.
+//
 // Usage (spec 05: one server per Amazon account):
 //   DATABASE_URL=<that account's own login> SYNC_ACCOUNT_ID=<id> npx tsx src/run.ts          # once, then exit (scheduled / cron)
 //   DATABASE_URL=<that account's own login> SYNC_ACCOUNT_ID=<id> npx tsx src/run.ts --loop   # keep running
@@ -36,6 +40,7 @@ import { syncInventory } from './jobs/inventory.ts';
 import { syncFinances } from './jobs/finances.ts';
 import { syncPayouts } from './jobs/payouts.ts';
 import { REPORT_EVERY_HOURS, syncAccountHealth, syncFeedback } from './jobs/reports.ts';
+import { BUY_BOX_EVERY_MINUTES, syncBuyBox } from './jobs/buyBox.ts';
 import { ALL_JOBS, jitterFromEnv, jitterMs, jobsDue, msUntilNext, ORDER_JOBS, scheduleFromEnv, type ScheduleSettings } from './schedule.ts';
 
 export const JOBS: Array<[Job, JobFn]> = [
@@ -145,6 +150,20 @@ async function syncAccount(opts: SyncOptions, account: SyncAccount, now: Date, l
         await db.finishRun(runId, 'error', 0, msg);
         outcome.jobs[job] = { ok: false, rows: 0 };
         log(`  ${job}: ERROR ${msg} (the account stays connected; the rating will be retried tomorrow)`);
+      }
+    }
+    if (await db.buyBoxDue(account.id, BUY_BOX_EVERY_MINUTES, now)) {
+      await db.startBuyBoxCheck(account.id, now);
+      try {
+        const result = await syncBuyBox({ db, client, account, now, initialDays: opts.initialDays ?? 90, log, sleep, setWindow: async () => {} });
+        await db.finishBuyBoxCheck(account.id, now, null);
+        outcome.jobs.buy_box = { ok: true, rows: result.rows };
+        log(`  buy_box: ok, ${result.note}`);
+      } catch (e) {
+        const msg = redactor.scrub(e);
+        await db.finishBuyBoxCheck(account.id, now, msg);
+        outcome.jobs.buy_box = { ok: false, rows: 0 };
+        log(`  buy_box: ERROR ${msg} (the account stays connected; tried again in an hour)`);
       }
     }
   }

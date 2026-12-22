@@ -12,6 +12,7 @@
 import pg from 'pg';
 import { redactor } from './redact.ts';
 import type { OpenSettlementRow } from './jobs/payouts.ts';
+import type { Holder } from './jobs/buyBox.ts';
 
 export type Job = 'orders' | 'inventory' | 'finances' | 'payouts' | 'account_health' | 'feedback';
 
@@ -503,6 +504,56 @@ export class Db {
       : await this.query<{ result: string }>(
         'select public.upsert_open_settlement($1, $2, $3, $4, $5, $6, $7) as result', [accountId, ...args]);
     return r.rows[0]!.result;
+  }
+
+  /** True when a Buy Box check is due: the tables of 0044 are there, this login may write them (0045), and none started in `minutes`. */
+  async buyBoxDue(accountId: number, minutes: number, now: Date): Promise<boolean> {
+    this.mine(accountId);
+    const may = await this.query<{ ok: boolean }>(
+      `select coalesce(pg_catalog.has_table_privilege(pg_catalog.to_regclass('public.amz_buy_box'), 'INSERT'), false) as ok`);
+    if (!may.rows[0]?.ok) return false;
+    const r = await this.query(
+      `select 1 from public.amz_buy_box_checks where account_id = $1 and started_at > $2::timestamptz - make_interval(mins => $3) + interval '1 second'`,
+      [accountId, now, minutes]);
+    return r.rowCount === 0;
+  }
+
+  async startBuyBoxCheck(accountId: number, now: Date): Promise<void> {
+    this.mine(accountId);
+    await this.query(
+      `insert into public.amz_buy_box_checks (account_id, started_at) values ($1, $2)
+       on conflict (account_id) do update set started_at = excluded.started_at`, [accountId, now]);
+  }
+
+  async finishBuyBoxCheck(accountId: number, now: Date, error: string | null): Promise<void> {
+    this.mine(accountId);
+    await this.query(
+      `update public.amz_buy_box_checks set last_error = left($3, 2000), ok_at = case when $3::text is null then $2 else ok_at end
+        where account_id = $1`, [accountId, now, error]);
+  }
+
+  /** This account's in-stock products (newest stock report), the longest-unchecked first. */
+  async asinsForBuyBox(accountId: number, limit: number): Promise<string[]> {
+    this.mine(accountId);
+    const r = await this.query<{ asin: string }>(
+      `select s.asin
+         from public.amz_inventory_snapshots s
+         left join public.amz_buy_box b on b.account_id = s.account_id and b.asin = s.asin
+        where s.account_id = $1 and s.asin ~ '^[A-Z0-9]{10}$'
+          and s.snapshot_date = (select max(n.snapshot_date) from public.amz_inventory_snapshots n where n.account_id = $1)
+        group by s.asin, b.checked_at
+       having sum(s.fulfillable_qty) > 0
+        order by b.checked_at nulls first, s.asin
+        limit $2`, [accountId, limit]);
+    return r.rows.map((x) => x.asin);
+  }
+
+  async upsertBuyBox(accountId: number, asin: string, holders: Holder[], checkedAt: Date): Promise<void> {
+    this.mine(accountId);
+    await this.query(
+      `insert into public.amz_buy_box (account_id, asin, holders, checked_at) values ($1, $2, $3::jsonb, $4)
+       on conflict (account_id, asin) do update set holders = excluded.holders, checked_at = excluded.checked_at`,
+      [accountId, asin, JSON.stringify(holders), checkedAt]);
   }
 
   /** Forgets open settlements that began in the window just read (from `since`) and that Amazon no longer lists as open. */

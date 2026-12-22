@@ -1,6 +1,6 @@
 # RED FBA sync server
 
-A small scheduled job that reads one Amazon seller account (orders, stock, fees, payouts) and writes it to a database. It is read-only towards Amazon: it never changes listings, prices or stock.
+A small scheduled job that reads one Amazon seller account (orders, stock, fees, payouts, who has the Buy Box) and writes it to a database. It is read-only towards Amazon: it never changes listings, prices or stock.
 
 One server serves exactly one account. It needs two settings, pasted into the host's Variables screen and never committed anywhere:
 

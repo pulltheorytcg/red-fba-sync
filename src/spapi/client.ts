@@ -2,7 +2,8 @@
 //
 // * Login with Amazon (LWA) token exchange: a POST to
 //   https://api.amazon.com/auth/o2/token (refresh_token grant).
-// * Reports API createReport: the only SP-API POST, and only for the two
+// * Two SP-API POSTs, both read-only: Product Pricing getCompetitiveSummary
+//   (who has the Buy Box) and Reports API createReport, only for the two
 //   report types in ALLOWED_REPORT_TYPES. It asks Amazon to prepare a
 //   read-only report and changes nothing on the account (see API_NOTES).
 // * SP-API calls are plain HTTPS GETs with the x-amz-access-token header
@@ -13,7 +14,7 @@
 // * 429 (throttled) and 5xx responses are retried with backoff.
 // * Error messages never contain keys or tokens.
 
-import type { HttpRequest, HttpResponse, HttpTransport, LwaTokenResponse } from './types.ts';
+import type { CompetitiveSummaryResponse, HttpRequest, HttpResponse, HttpTransport, LwaTokenResponse } from './types.ts';
 import { redactor } from '../redact.ts';
 
 export const LWA_TOKEN_URL = 'https://api.amazon.com/auth/o2/token';
@@ -35,7 +36,7 @@ export const ALLOWED_GET_PATHS: ReadonlyArray<RegExp> = [
 ];
 
 /**
- * The ONE SP-API call that is a POST: Reports API createReport. It asks
+ * Reports API createReport is a POST. It asks
  * Amazon to PREPARE a read-only report; it changes no listing, price,
  * stock, order or setting on the account. Only these two report types may
  * be requested (both "can only be requested, not scheduled" per Amazon):
@@ -45,6 +46,28 @@ export const ALLOWED_REPORT_TYPES: ReadonlyArray<string> = [
   'GET_V2_SELLER_PERFORMANCE_REPORT',   // Account Health (role: Selling Partner Insights)
   'GET_SELLER_FEEDBACK_DATA',           // negative / neutral feedback (roles: Selling Partner Insights, Amazon Fulfillment)
 ];
+
+/**
+ * Product Pricing API getCompetitiveSummary: a POST because it carries a list
+ * of products to look up. It only reads; prices are never sent.
+ */
+export const COMPETITIVE_SUMMARY_PATH = '/batches/products/pricing/2022-05-01/items/competitiveSummary';
+const COMPETITIVE_SUMMARY_URI = '/products/pricing/2022-05-01/items/competitiveSummary';
+
+/** Is this exact request body an allowed getCompetitiveSummary? (1-20 products, the featured offer only, nothing else) */
+export function isAllowedCompetitiveSummaryBody(body: string | undefined): boolean {
+  if (!body) return false;
+  try {
+    const j = JSON.parse(body) as { requests?: Array<Record<string, unknown>> };
+    return Object.keys(j).join() === 'requests' && Array.isArray(j.requests) && j.requests.length >= 1 && j.requests.length <= 20
+      && j.requests.every((r) => Object.keys(r).sort().join() === 'asin,includedData,marketplaceId,method,uri'
+        && typeof r.asin === 'string' && /^[A-Z0-9]{10}$/.test(r.asin) && typeof r.marketplaceId === 'string'
+        && r.method === 'GET' && r.uri === COMPETITIVE_SUMMARY_URI
+        && Array.isArray(r.includedData) && r.includedData.join() === 'featuredBuyingOptions');
+  } catch {
+    return false;
+  }
+}
 
 /** Report documents are downloaded from Amazon's presigned URL: https on an amazonaws.com host only (UNVERIFIED host, see API_NOTES). */
 export function isAllowedDocumentUrl(url: string): boolean {
@@ -252,7 +275,7 @@ export class SpApiClient {
   }
 
   /**
-   * Reports API createReport: the only SP-API POST. Refuses any report type
+   * Reports API createReport. Refuses any report type
    * not in ALLOWED_REPORT_TYPES before a request is made. Returns reportId.
    */
   async createReport(reportType: string, marketplaceIds: string[], dataStartTime?: string, dataEndTime?: string): Promise<string> {
@@ -273,6 +296,22 @@ export class SpApiClient {
       throw new SpApiError('Amazon accepted the report request but returned no report id.', res.status);
     }
     return parsed.reportId;
+  }
+
+  /** Who has the Buy Box on up to 20 products (Product Pricing API getCompetitiveSummary). Reads only. */
+  async competitiveSummary(asins: string[], marketplaceId: string): Promise<CompetitiveSummaryResponse[]> {
+    const body = JSON.stringify({
+      requests: asins.map((asin) => ({ asin, marketplaceId, includedData: ['featuredBuyingOptions'], method: 'GET', uri: COMPETITIVE_SUMMARY_URI })),
+    });
+    if (!isAllowedCompetitiveSummaryBody(body)) throw new Error('Refusing this Buy Box request: it must be 1 to 20 valid ASINs.');
+    const res = await this.send(COMPETITIVE_SUMMARY_PATH, () => ({
+      method: 'POST', url: `${this.host}${COMPETITIVE_SUMMARY_PATH}`, body,
+      headers: { 'content-type': 'application/json', accept: 'application/json', 'user-agent': USER_AGENT },
+    }), [200]);
+    let parsed: { responses?: unknown };
+    try { parsed = JSON.parse(res.body) as { responses?: unknown }; } catch { parsed = {}; }
+    if (!Array.isArray(parsed.responses)) throw new SpApiError('Amazon answered the Buy Box check without any results.', res.status);
+    return parsed.responses as CompetitiveSummaryResponse[];
   }
 
   /** Download a report document from Amazon's presigned URL (no access token is sent). Raw bytes. */
@@ -357,8 +396,11 @@ export class FetchTransport implements HttpTransport {
     const isCreateReport = req.method === 'POST'
       && Object.values(SPAPI_HOSTS).some((h) => req.url === `${h}${CREATE_REPORT_PATH}`)
       && isAllowedCreateReportBody(req.body);
-    if (req.method !== 'GET' && !(req.method === 'POST' && req.url === LWA_TOKEN_URL) && !isCreateReport) {
-      throw new Error('FetchTransport only sends GETs, the Login-with-Amazon token POST and createReport for the two allowed read-only reports.');
+    const isCompetitiveSummary = req.method === 'POST'
+      && Object.values(SPAPI_HOSTS).some((h) => req.url === `${h}${COMPETITIVE_SUMMARY_PATH}`)
+      && isAllowedCompetitiveSummaryBody(req.body);
+    if (req.method !== 'GET' && !(req.method === 'POST' && req.url === LWA_TOKEN_URL) && !isCreateReport && !isCompetitiveSummary) {
+      throw new Error('FetchTransport only sends GETs, the Login-with-Amazon token POST, createReport for the two allowed read-only reports and the read-only Buy Box check.');
     }
     const res = await fetch(req.url, {
       method: req.method,

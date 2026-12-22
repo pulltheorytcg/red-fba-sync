@@ -10,13 +10,16 @@
 // account folder may hold reports.json saying how each report behaves:
 //   { "<reportType>": { "outcome": "DONE"|"CANCELLED"|"FATAL"|"FORBIDDEN"|"NEVER_READY",
 //                       "polls": 2, "file": "account_health.json", "gzip": true } }
+// Buy Box (getCompetitiveSummary): buy_box.json maps an ASIN to its
+// featuredBuyingOptions list, or to a number = that product's HTTP status.
+// No file -> 403, as when the Pricing role is missing.
 // No reports.json, or no entry for a type -> CANCELLED (Amazon's "no data").
 
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import type { HttpRequest, HttpResponse, HttpTransport } from './spapi/types.ts';
-import { CREATE_REPORT_PATH, LWA_TOKEN_URL } from './spapi/client.ts';
+import { COMPETITIVE_SUMMARY_PATH, CREATE_REPORT_PATH, isAllowedCompetitiveSummaryBody, LWA_TOKEN_URL } from './spapi/client.ts';
 
 interface FixtureConfig {
   refreshTokens: Record<string, { account: string; tokenError?: string }>;
@@ -87,13 +90,15 @@ export class FixtureTransport implements HttpTransport {
 
     if (url.host === FAKE_REPORT_HOST) return this.download(req, url);
     const isCreate = req.method === 'POST' && url.pathname === CREATE_REPORT_PATH;
-    if (req.method !== 'GET' && !isCreate) return json(405, { errors: [{ code: 'MethodNotAllowed' }] });
+    const isBuyBox = req.method === 'POST' && url.pathname === COMPETITIVE_SUMMARY_PATH;
+    if (req.method !== 'GET' && !isCreate && !isBuyBox) return json(405, { errors: [{ code: 'MethodNotAllowed' }] });
     if (url.host !== 'sellingpartnerapi-eu.amazon.com') return json(404, { errors: [{ code: 'NotFound' }] });
     const token = req.headers['x-amz-access-token'] ?? '';
     if (!token.startsWith('FAKE-ACCESS-')) return json(403, { errors: [{ code: 'Unauthorized' }] });
     const account = token.slice('FAKE-ACCESS-'.length);
 
     if (isCreate) return this.createReport(req, account);
+    if (isBuyBox) return this.competitiveSummary(req, account);
     const rep = /^\/reports\/2021-06-30\/reports\/([^/]+)$/.exec(url.pathname);
     if (rep) return this.getReport(decodeURIComponent(rep[1]!), account);
     const docm = /^\/reports\/2021-06-30\/documents\/([^/]+)$/.exec(url.pathname);
@@ -124,6 +129,22 @@ export class FixtureTransport implements HttpTransport {
       if (index < 0) return json(400, { errors: [{ code: 'InvalidInput', message: 'unknown page token' }] });
     }
     return json(200, pages[index]);
+  }
+
+  private competitiveSummary(req: HttpRequest, account: string): HttpResponse {
+    const file = join(this.dir, account, 'buy_box.json');
+    if (!existsSync(file)) return json(403, { errors: [{ code: 'Unauthorized', message: 'Access to requested resource is denied.', details: '' }] });
+    if (!isAllowedCompetitiveSummaryBody(req.body)) return json(400, { errors: [{ code: 'InvalidInput' }] });
+    const answers = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+    const { requests } = JSON.parse(req.body!) as { requests: Array<{ asin: string; marketplaceId: string }> };
+    return json(200, {
+      responses: requests.map(({ asin, marketplaceId }) => {
+        const a = answers[asin] ?? 404;
+        return typeof a === 'number'
+          ? { status: { statusCode: a, reasonPhrase: 'Error' }, body: { asin, marketplaceId, errors: [{ code: 'FAKE' }] } }
+          : { status: { statusCode: 200, reasonPhrase: 'Success' }, body: { asin, marketplaceId, featuredBuyingOptions: a } };
+      }),
+    });
   }
 
   // ---------------- Reports API (fake) ----------------
